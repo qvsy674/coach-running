@@ -110,10 +110,78 @@ c4.metric("FC Moy.", f"{hr_mean:.0f} bpm")
 c5.metric("FC Max", f"{hr_max:.0f} bpm")
 c6.metric("≤ 145 bpm", f"{pct_ef:.0f} %")
 
-# Graphique FC (moyenne par minute)
+import altair as alt
+
+# Graphiques par minute : FC, Dénivelé et Vitesse (sans démarrer à 0)
 df["minute"] = (df["time"] // 60).astype(int)
-hr_chart = df.groupby("minute")["heartrate"].mean().rename("FC (bpm)")
-st.line_chart(hr_chart)
+
+st.subheader("❤️ Fréquence cardiaque (bpm)")
+hr_df = df.groupby("minute", as_index=False)["heartrate"].mean()
+chart_hr = (
+    alt.Chart(hr_df)
+    .mark_line(color="#e03131", strokeWidth=2.5)
+    .encode(
+        x=alt.X("minute:Q", title="Temps (min)"),
+        y=alt.Y("heartrate:Q", title="FC (bpm)", scale=alt.Scale(zero=False)),
+        tooltip=[
+            alt.Tooltip("minute:Q", title="Minute"),
+            alt.Tooltip("heartrate:Q", title="FC (bpm)", format=".0f"),
+        ],
+    )
+    .properties(height=240)
+)
+st.altair_chart(chart_hr, use_container_width=True)
+
+# Courbe de dénivelé (altitude)
+alt_col = (
+    "fixed_altitude"
+    if "fixed_altitude" in df.columns and df["fixed_altitude"].notna().any()
+    else "altitude"
+)
+if alt_col in df.columns and df[alt_col].notna().any():
+    st.subheader("⛰️ Profil de dénivelé (m)")
+    alt_df = df.groupby("minute", as_index=False)[alt_col].mean()
+    chart_alt = (
+        alt.Chart(alt_df)
+        .mark_area(color="#2b8a3e", opacity=0.3, line={"color": "#2b8a3e"})
+        .encode(
+            x=alt.X("minute:Q", title="Temps (min)"),
+            y=alt.Y(f"{alt_col}:Q", title="Altitude (m)", scale=alt.Scale(zero=False)),
+            tooltip=[
+                alt.Tooltip("minute:Q", title="Minute"),
+                alt.Tooltip(f"{alt_col}:Q", title="Altitude (m)", format=".1f"),
+            ],
+        )
+        .properties(height=220)
+    )
+    st.altair_chart(chart_alt, use_container_width=True)
+
+# Courbe d'allure (min/km, sans démarrer à 0 et axe inversé : plus haut = plus vite)
+if "velocity_smooth" in df.columns and df["velocity_smooth"].notna().any():
+    st.subheader("⏱️ Allure (min/km)")
+    df_pace = df[df["velocity_smooth"] > 1.1].copy()  # ignore les arrêts complets (> 15 min/km)
+    df_pace["allure_min"] = (1000.0 / df_pace["velocity_smooth"]) / 60.0
+    pace_df = df_pace.groupby("minute", as_index=False)["allure_min"].mean()
+    pace_df["allure_txt"] = pace_df["allure_min"].apply(lambda x: fmt_pace(x * 60))
+
+    chart_pace = (
+        alt.Chart(pace_df)
+        .mark_line(color="#1971c2", strokeWidth=2.5)
+        .encode(
+            x=alt.X("minute:Q", title="Temps (min)"),
+            y=alt.Y(
+                "allure_min:Q",
+                title="Allure (min/km)",
+                scale=alt.Scale(zero=False, reverse=True),
+            ),
+            tooltip=[
+                alt.Tooltip("minute:Q", title="Minute"),
+                alt.Tooltip("allure_txt:N", title="Allure"),
+            ],
+        )
+        .properties(height=240)
+    )
+    st.altair_chart(chart_pace, use_container_width=True)
 
 # --- 4. DÉBRIEF DU COACH VIA GEMINI ---
 st.subheader("💬 Débrief du Coach")
