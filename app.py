@@ -154,13 +154,29 @@ Fais-moi le débrief de cette sortie !
 """
 
     with st.spinner("Le Coach analyse tes courbes..."):
-        try:
-            client = genai.Client(api_key=st.secrets["GEMINI_API_KEY"])
-            response = client.models.generate_content(
-                model="gemini-4-hydrogen",
-                contents=prompt,
-                config=types.GenerateContentConfig(system_instruction=SYSTEM_PROMPT),
-            )
-            st.markdown(response.text)
-        except Exception as e:
-            st.error(f"Erreur Gemini : {e}")
+        import time
+
+        client = genai.Client(api_key=st.secrets["GEMINI_API_KEY"])
+        modeles = ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash"]
+        analyse_ok = False
+
+        for modele in modeles:
+            try:
+                response = client.models.generate_content(
+                    model=modele,
+                    contents=prompt,
+                    config=types.GenerateContentConfig(system_instruction=SYSTEM_PROMPT),
+                )
+                st.markdown(response.text)
+                analyse_ok = True
+                break
+            except Exception as e:
+                err = str(e)
+                if any(code in err for code in ("503", "UNAVAILABLE", "404", "NOT_FOUND")):
+                    time.sleep(1)
+                    continue
+                st.error(f"Erreur Gemini ({modele}) : {e}")
+                break
+
+        if not analyse_ok:
+            st.warning("Les serveurs Gemini sont temporairement saturés. Réessaie dans 1 minute.")
