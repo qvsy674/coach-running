@@ -154,10 +154,13 @@ Fais-moi le débrief de cette sortie !
 """
 
     with st.spinner("Le Coach analyse tes courbes..."):
-        client = genai.Client(api_key=st.secrets["GEMINI_API_KEY"])
-        response = client.models.generate_content(
-            model="gemini-4-hyrogen",
-            contents=prompt,
-            config=types.GenerateContentConfig(system_instruction=SYSTEM_PROMPT),
-        )
-        st.markdown(response.text)
+        try:
+            client = genai.Client(api_key=st.secrets["GEMINI_API_KEY"])
+            response = client.models.generate_content(
+                model="gemini-4-hydrogen",
+                contents=prompt,
+                config=types.GenerateContentConfig(system_instruction=SYSTEM_PROMPT),
+            )
+            st.markdown(response.text)
+        except Exception as e:
+            st.error(f"Erreur Gemini : {e}")
