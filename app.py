@@ -156,7 +156,7 @@ Fais-moi le débrief de cette sortie !
     with st.spinner("Le Coach analyse tes courbes..."):
         client = genai.Client(api_key=st.secrets["GEMINI_API_KEY"])
         response = client.models.generate_content(
-            model="gemini-2.5-flash",
+            model="gemini-4-hyrogen",
             contents=prompt,
             config=types.GenerateContentConfig(system_instruction=SYSTEM_PROMPT),
         )
