@@ -1,0 +1,163 @@
+import io
+from datetime import date, timedelta
+import pandas as pd
+import requests
+import streamlit as st
+from google import genai
+from google.genai import types
+
+# Configuration mobile-friendly
+st.set_page_config(page_title="Coach Trail", page_icon="🏃", layout="centered")
+
+# --- 1. PROTECTION PAR MOT DE PASSE ---
+if "auth" not in st.session_state:
+    st.session_state.auth = False
+
+if not st.session_state.auth:
+    st.title("🏃 Coach Running")
+    pwd = st.text_input("Mot de passe", type="password")
+    if st.button("Connexion"):
+        if pwd == st.secrets["APP_PASSWORD"]:
+            st.session_state.auth = True
+            st.rerun()
+        else:
+            st.error("Mot de passe incorrect.")
+    st.stop()
+
+# --- 2. PROFIL DU COUREUR (MÉMOIRE FIXE DU COACH) ---
+SYSTEM_PROMPT = """
+Tu es mon Coach Running personnel (ton normal, direct, précis et motivant).
+Mon profil :
+- Sports : Course à pied (reprise progressive après 9 semaines d'arrêt suite à une fracture de la main), CrossFit et rugby.
+- Objectifs : Trail nature 30-40 km en mi-2027, puis marathon sub-4h en 2027.
+- Métriques : FC repos 48 bpm, FC max 182 bpm (méthode Karvonen).
+- Zones : Z1 (<128), Z2 / Endurance Fondamentale SV1 (128-145 bpm), Z3 (146-155), Z4 (156-169), Z5 / SV2 (>=170).
+Consignes d'analyse :
+Compare la séance du jour avec mes dernières sorties, commente la gestion cardio (surtout le respect des 145 bpm), la dérive, et donne-moi un conseil concret pour la prochaine séance. Sois concis et lisible sur smartphone.
+"""
+
+INTERVALS_AUTH = ("API_KEY", st.secrets["INTERVALS_API_KEY"])
+BASE_URL = "https://intervals.icu/api/v1"
+
+
+def fmt_pace(sec_per_km):
+    if pd.isna(sec_per_km) or sec_per_km <= 0:
+        return "-"
+    m = int(sec_per_km // 60)
+    s = int(round(sec_per_km % 60))
+    if s == 60:
+        m, s = m + 1, 0
+    return f"{m}:{s:02d}/km"
+
+
+@st.cache_data(ttl=300)
+def get_recent_runs():
+    today = date.today()
+    start = today - timedelta(days=30)
+    resp = requests.get(
+        f"{BASE_URL}/athlete/0/activities",
+        auth=INTERVALS_AUTH,
+        params={"oldest": start.isoformat(), "newest": today.isoformat()},
+    )
+    resp.raise_for_status()
+    runs = [a for a in resp.json() if a.get("type") in ("Run", "TrailRun")]
+    return sorted(runs, key=lambda x: x["start_date_local"], reverse=True)
+
+
+@st.cache_data(ttl=600)
+def get_run_csv(activity_id):
+    resp = requests.get(f"{BASE_URL}/activity/{activity_id}/streams.csv", auth=INTERVALS_AUTH)
+    resp.raise_for_status()
+    return pd.read_csv(io.StringIO(resp.text)).dropna(subset=["time"])
+
+
+# --- 3. INTERFACE PRINCIPALE ---
+st.title("🏃 Mon Coach Trail")
+
+if st.button("🔄 Actualiser mes sorties"):
+    st.cache_data.clear()
+    st.rerun()
+
+runs = get_recent_runs()
+if not runs:
+    st.warning("Aucune sortie trouvée sur les 30 derniers jours.")
+    st.stop()
+
+options = {
+    f"{r['start_date_local'][:10]} — {r.get('name', 'Course')} ({r.get('distance', 0)/1000:.2f} km)": r
+    for r in runs[:10]
+}
+choix = st.selectbox("Choisir une sortie :", list(options.keys()))
+act = options[choix]
+
+# Chargement des données seconde par seconde
+df = get_run_csv(act["id"])
+total_s = df["time"].iloc[-1] - df["time"].iloc[0]
+dist_km = df["distance"].dropna().iloc[-1] / 1000.0
+pace_str = fmt_pace(total_s / dist_km) if dist_km > 0 else "-"
+hr = df["heartrate"].dropna()
+hr_mean, hr_max = hr.mean(), hr.max()
+pct_ef = (hr <= 145).mean() * 100
+
+# Cartes de résumé
+c1, c2, c3 = st.columns(3)
+c1.metric("Distance", f"{dist_km:.2f} km")
+c2.metric("Durée", f"{int(total_s//60)}:{int(total_s%60):02d}")
+c3.metric("Allure", pace_str)
+
+c4, c5, c6 = st.columns(3)
+c4.metric("FC Moy.", f"{hr_mean:.0f} bpm")
+c5.metric("FC Max", f"{hr_max:.0f} bpm")
+c6.metric("≤ 145 bpm", f"{pct_ef:.0f} %")
+
+# Graphique FC (moyenne par minute)
+df["minute"] = (df["time"] // 60).astype(int)
+hr_chart = df.groupby("minute")["heartrate"].mean().rename("FC (bpm)")
+st.line_chart(hr_chart)
+
+# --- 4. DÉBRIEF DU COACH VIA GEMINI ---
+st.subheader("💬 Débrief du Coach")
+sensations = st.text_input(
+    "Tes sensations (optionnel) :",
+    placeholder="Ex : jambes lourdes, bonnes sensations, un peu de vent...",
+)
+
+if st.button("Analyser ma sortie", type="primary", use_container_width=True):
+    # Résumé des 5 dernières sorties pour la mémoire du Coach
+    historique = "\n".join(
+        f"- {r['start_date_local'][:10]} : {r.get('distance', 0)/1000:.2f} km, "
+        f"{int(r.get('moving_time', 0)//60)} min, FC moy {r.get('average_heartrate', '?')} bpm"
+        for r in runs[:5]
+    )
+
+    # Calcul des splits km
+    splits_txt = []
+    for km in range(1, int(dist_km) + 1):
+        sub = df[(df["distance"] >= (km - 1) * 1000) & (df["distance"] <= km * 1000)]
+        if len(sub) > 1:
+            t_km = sub["time"].iloc[-1] - sub["time"].iloc[0]
+            splits_txt.append(
+                f"Km {km}: {fmt_pace(t_km)}, FC moy {sub['heartrate'].mean():.0f}, FC max {sub['heartrate'].max():.0f}"
+            )
+
+    prompt = f"""
+Voici l'historique de mes 5 dernières sorties :
+{historique}
+
+Voici le détail de la sortie sélectionnée ({act['start_date_local'][:10]}) :
+- Distance : {dist_km:.2f} km | Durée : {int(total_s//60)} min {int(total_s%60):02d} s | Allure : {pace_str}
+- FC moy : {hr_mean:.1f} bpm | FC max : {hr_max:.0f} bpm | Temps <= 145 bpm : {pct_ef:.1f}%
+- Splits km : {" | ".join(splits_txt)}
+- Mes sensations : {sensations if sensations else "Non précisées"}
+
+Fais-moi le débrief de cette sortie !
+"""
+
+    with st.spinner("Le Coach analyse tes courbes..."):
+        client = genai.Client(api_key=st.secrets["GEMINI_API_KEY"])
+        response = client.models.generate_content(
+            model="gemini-2.5-flash",
+            contents=prompt,
+            config=types.GenerateContentConfig(system_instruction=SYSTEM_PROMPT),
+        )
+        st.markdown(response.text)
